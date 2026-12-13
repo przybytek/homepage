@@ -189,7 +189,7 @@ The CI pipeline uses OIDC (no stored secrets). Create an IAM role that GitHub ca
 
 1. In AWS IAM → Roles → Create role
 2. **Trusted entity:** Web Identity → `token.actions.githubusercontent.com`
-3. **Condition:** `repo:przybo/homepage:ref:refs/heads/main`
+3. **Condition:** `repo:przybytek/homepage:ref:refs/heads/main`
 4. **Permissions:** `AdministratorAccess` (or a scoped policy with ECR + ECS + CDK permissions)
 5. Copy the Role ARN
 
@@ -209,12 +209,15 @@ Use this if you want to deploy without pushing to `main`, or for the very first 
 # Make sure you're authenticated
 aws sts get-caller-identity   # should print your account info
 
+# Create the ECR repository (once; CI does this automatically)
+aws ecr create-repository --repository-name homepage --region us-east-1
+
 # Build and push the Docker image to ECR
 # (replace 123456789012 with your account ID)
 aws ecr get-login-password --region us-east-1 \
   | docker login --username AWS --password-stdin 123456789012.dkr.ecr.us-east-1.amazonaws.com
 
-docker build -t 123456789012.dkr.ecr.us-east-1.amazonaws.com/homepage:latest apps/web
+docker build -t 123456789012.dkr.ecr.us-east-1.amazonaws.com/homepage:latest -f apps/web/Dockerfile .
 docker push 123456789012.dkr.ecr.us-east-1.amazonaws.com/homepage:latest
 
 # Deploy the CDK stack

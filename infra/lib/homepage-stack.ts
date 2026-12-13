@@ -24,11 +24,9 @@ export class HomepageStack extends cdk.Stack {
     const { domainName, imageTag } = props
 
     // ── ECR ─────────────────────────────────────────────────────────────────
-    const repo = new ecr.Repository(this, 'Repo', {
-      repositoryName: 'homepage',
-      removalPolicy: cdk.RemovalPolicy.RETAIN,
-      lifecycleRules: [{ maxImageCount: 10 }],
-    })
+    // Created outside the stack (by the deploy workflow) because the image is
+    // pushed before `cdk deploy` runs.
+    const repo = ecr.Repository.fromRepositoryName(this, 'Repo', 'homepage')
 
     // ── VPC ─────────────────────────────────────────────────────────────────
     const vpc = new ec2.Vpc(this, 'Vpc', {
