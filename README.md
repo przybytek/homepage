@@ -46,6 +46,13 @@ Open [http://localhost:3000](http://localhost:3000).
 
 > See [usage.md](usage.md) for detailed walkthroughs of each task.
 
+## Commit messages
+
+Commits follow [Conventional Commits](https://www.conventionalcommits.org/): `<type>(<scope>): <subject>`, e.g. `fix(deploy): run standalone server from monorepo path`.
+
+- `pnpm install` sets up a husky `commit-msg` hook that runs commitlint and rejects non-conforming messages.
+- It also sets `.gitmessage` as the commit template, so `git commit` (without `-m`) opens a guide listing the allowed types.
+
 ## Tech stack
 
 | Layer | Tech |

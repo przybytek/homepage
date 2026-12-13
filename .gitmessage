@@ -1,0 +1,21 @@
+
+
+# <type>(<scope>): <subject>
+#
+# <body>
+#
+# <footer>
+#
+# ── Format ────────────────────────────────────────────────────────────────
+# type:    feat | fix | docs | style | refactor | perf | test | build | ci | chore | revert
+# scope:   optional area, e.g. web, infra, deploy, blog, deps
+# subject: imperative, lower case, no trailing period, max ~72 chars
+# body:    what and why (not how); wrap at 100 chars
+# footer:  "BREAKING CHANGE: <description>" and/or "Closes #123"
+#
+# Examples:
+#   feat(blog): add RSS feed
+#   fix(deploy): run standalone server from monorepo path
+#   chore(deps): bump next to 15.3
+#
+# Lines starting with '#' are ignored. Enforced by commitlint on commit.
