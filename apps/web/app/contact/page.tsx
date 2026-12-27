@@ -1,12 +1,55 @@
 'use client'
 
-import { useActionState } from 'react'
-import { sendContactMessage } from './actions'
+import { useState, type FormEvent } from 'react'
 
-const initialState = { success: false, error: '' }
+// The site is static, so the form posts to a small Lambda that CloudFront
+// serves at /api/contact (see infra/lambda/contact). It sends the message
+// with SES. Locally (`pnpm dev`) there is no /api, so sending fails.
+const ENDPOINT = '/api/contact'
+
+async function sha256Hex(text: string): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text))
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('')
+}
+
+interface ContactState {
+  success: boolean
+  error: string
+}
 
 export default function ContactPage() {
-  const [state, formAction, pending] = useActionState(sendContactMessage, initialState)
+  const [state, setState] = useState<ContactState>({ success: false, error: '' })
+  const [pending, setPending] = useState(false)
+
+  async function onSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    const form = new FormData(event.currentTarget)
+    setPending(true)
+    const body = JSON.stringify({
+      name: form.get('name'),
+      email: form.get('email'),
+      message: form.get('message'),
+    })
+    try {
+      const res = await fetch(ENDPOINT, {
+        method: 'POST',
+        // CloudFront signs the request to the Lambda (origin access control),
+        // and for a POST the signature needs the body's SHA-256 from here.
+        headers: { 'Content-Type': 'application/json', 'x-amz-content-sha256': await sha256Hex(body) },
+        body,
+      })
+      const reply = (await res.json().catch(() => ({}))) as { error?: string }
+      setState(
+        res.ok
+          ? { success: true, error: '' }
+          : { success: false, error: reply.error ?? 'Failed to send message. Please try again later.' },
+      )
+    } catch {
+      setState({ success: false, error: 'Failed to send message. Please try again later.' })
+    } finally {
+      setPending(false)
+    }
+  }
 
   return (
     <section className="py-24">
@@ -21,7 +64,7 @@ export default function ContactPage() {
             Message sent! I&apos;ll get back to you soon.
           </div>
         ) : (
-          <form action={formAction} className="space-y-5">
+          <form onSubmit={onSubmit} className="space-y-5">
             {state.error && (
               <div className="rounded-lg border border-red-800 bg-red-950 p-4 text-sm text-red-300">
                 {state.error}

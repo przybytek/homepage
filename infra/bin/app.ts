@@ -11,5 +11,4 @@ new HomepageStack(app, 'HomepageStack', {
     region: 'us-east-1',
   },
   domainName: 'przybytek.com',
-  imageTag: process.env.IMAGE_TAG ?? 'latest',
 })

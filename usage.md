@@ -26,7 +26,6 @@ Step-by-step instructions for every common task — local development, writing b
 |------|---------|
 | Node.js 22+ | https://nodejs.org or `brew install node` |
 | pnpm | `npm install -g pnpm` |
-| Docker (optional, for container testing) | https://docker.com |
 | AWS CLI (optional, for deploys) | `brew install awscli` |
 
 ### Start the dev server
@@ -70,11 +69,15 @@ If the build fails, the error message will point to the exact file and line.
 
 ### Test the built site locally
 
+`pnpm build` writes the finished site to `apps/web/out`: plain HTML, CSS and JavaScript. Serve that folder to check it:
+
 ```bash
 cd apps/web
 pnpm build
-pnpm start        # runs on http://localhost:3000
+npx serve out     # runs on http://localhost:3000
 ```
+
+The contact form can't send from here: `/api/contact` only exists on the deployed site.
 
 ---
 
@@ -190,7 +193,7 @@ The CI pipeline uses OIDC (no stored secrets). Create an IAM role that GitHub ca
 1. In AWS IAM → Roles → Create role
 2. **Trusted entity:** Web Identity → `token.actions.githubusercontent.com`
 3. **Condition:** `repo:przybytek/homepage:ref:refs/heads/main`
-4. **Permissions:** `AdministratorAccess` (or a scoped policy with ECR + ECS + CDK permissions)
+4. **Permissions:** `AdministratorAccess` (or a policy that can assume the CDK bootstrap roles)
 5. Copy the Role ARN
 
 In your GitHub repo → Settings → Secrets → Actions, add:
@@ -209,24 +212,16 @@ Use this if you want to deploy without pushing to `main`, or for the very first 
 # Make sure you're authenticated
 aws sts get-caller-identity   # should print your account info
 
-# Create the ECR repository (once; CI does this automatically)
-aws ecr create-repository --repository-name homepage --region us-east-1
-
-# Build and push the Docker image to ECR
-# (replace 123456789012 with your account ID)
-aws ecr get-login-password --region us-east-1 \
-  | docker login --username AWS --password-stdin 123456789012.dkr.ecr.us-east-1.amazonaws.com
-
-docker build -t 123456789012.dkr.ecr.us-east-1.amazonaws.com/homepage:latest -f apps/web/Dockerfile .
-docker push 123456789012.dkr.ecr.us-east-1.amazonaws.com/homepage:latest
-
-# Deploy the CDK stack
-cd infra
+# From the repo root: install, then build the static site into apps/web/out
 pnpm install
-IMAGE_TAG=latest pnpm deploy
+pnpm --filter web build
+
+# Deploy the CDK stack (uploads apps/web/out to S3 and clears the CloudFront cache)
+cd infra
+pnpm deploy
 ```
 
-The first deploy takes ~10 minutes (creating VPC, ECS cluster, CloudFront distribution). Subsequent deploys are faster (~3 minutes).
+Always build first: the deploy uploads whatever is in `apps/web/out`. A deploy takes a few minutes, most of it CloudFront.
 
 ### Preview changes before deploying
 
@@ -243,7 +238,7 @@ pnpm diff      # shows what will change in your live stack
 After [first-time setup](#5-first-time-aws-setup) is done:
 
 ```
-push to main → GitHub Actions → Docker build → ECR push → cdk deploy
+push to main → GitHub Actions → static build → cdk deploy (S3 upload + CloudFront cache cleared)
 ```
 
 That's it. Every push to `main` deploys automatically. You can watch progress in the **Actions** tab of your GitHub repository.
@@ -260,7 +255,7 @@ The workflow file is at `.github/workflows/deploy.yml`.
 | Update project list | Edit `apps/web/data/projects.ts`, push |
 | UI / component change | Edit the file, push — CI builds and deploys |
 | Infra change (new AWS resource) | Edit `infra/lib/homepage-stack.ts`, push — CDK deploys the diff |
-| Environment variable | Update ECS task definition in `homepage-stack.ts` and redeploy |
+| Contact form setting | Edit the `ContactFn` environment in `homepage-stack.ts`, push |
 
 ---
 
@@ -285,7 +280,7 @@ Read the error message — it will say the file name and line number. Fix the co
 
 ### Contact form does not send emails
 
-1. Check that `SES_FROM_ADDRESS` is set in `apps/web/.env.local`
+1. Check the Lambda's logs: Console → CloudWatch → Log groups → the one named `HomepageStack-ContactFnLogs…`
 2. Make sure the address is verified in AWS SES (Console → SES → Verified identities)
 3. If your account is in SES **sandbox mode**, you can only send to verified addresses. Request production access in the SES console.
 
@@ -300,13 +295,11 @@ A previous half-complete deploy may have left orphaned resources. Run:
 ```bash
 cd infra
 npx cdk destroy   # destroys the stack so you can redeploy clean
-IMAGE_TAG=latest pnpm deploy
+pnpm deploy
 ```
 
-> **Warning:** `cdk destroy` will delete all resources in the stack including the ECR repo (contents retained by default) and the ECS service. The site will be down until you redeploy.
+> **Warning:** `cdk destroy` deletes everything in the stack, including the site bucket and the CloudFront distribution. The site is down until you redeploy.
 
-### ECS task keeps restarting
+### A page shows "Not found" after deploy
 
-Check the ECS task logs in CloudWatch (Console → CloudWatch → Log groups → `/ecs/homepage`). Common causes:
-- Missing environment variable
-- App crashing on startup (usually a missing `SES_FROM_ADDRESS`)
+CloudFront serves `/blog` from `blog.html` in the bucket. If a page is missing, check that `pnpm --filter web build` ran before the deploy and that `apps/web/out` holds the `.html` file.

@@ -1,6 +1,6 @@
 # przybytek.com
 
-Personal homepage — portfolio, blog, and contact. Built with Next.js 15, Tailwind CSS v4, and deployed to AWS via CDK (ECS Fargate + CloudFront).
+Personal homepage — portfolio, blog, and contact. Built with Next.js 15, Tailwind CSS v4, and exported as a static site and deployed to AWS via CDK (S3 + CloudFront, with a Lambda for the contact form).
 
 ## Project structure
 
@@ -12,9 +12,9 @@ homepage/
 │       ├── components/   # Shared UI components
 │       ├── content/blog/ # MDX blog posts
 │       ├── data/         # Static data (projects list)
-│       ├── lib/          # Utilities (MDX reader)
-│       └── Dockerfile    # Production container build
+│       └── lib/          # Utilities (MDX reader)
 ├── infra/                # AWS CDK stack (all cloud resources)
+│   └── lambda/contact/   # Contact form handler (sends email with SES)
 └── .github/workflows/    # CI/CD — auto-deploy on push to main
 ```
 
@@ -57,31 +57,31 @@ Commits follow [Conventional Commits](https://www.conventionalcommits.org/): `<t
 
 | Layer | Tech |
 |-------|------|
-| Framework | Next.js 15 (App Router, Server Actions) |
+| Framework | Next.js 15 (App Router, static export) |
 | Styling | Tailwind CSS v4 |
 | Blog | MDX files in `content/blog/` via `next-mdx-remote` |
-| Email | AWS SES (contact form) |
-| Container | Docker (multi-stage, Node 22 Alpine) |
-| Cloud | AWS ECS Fargate + ALB + CloudFront + Route 53 |
+| Email | AWS SES, sent by a Lambda behind `/api/contact` |
+| Cloud | S3 + CloudFront + Lambda + Route 53 (about $1/month) |
 | IaC | AWS CDK v2 (TypeScript) |
-| CI/CD | GitHub Actions (OIDC auth → ECR push → CDK deploy) |
+| CI/CD | GitHub Actions (OIDC auth → static build → CDK deploy) |
 | Monorepo | pnpm workspaces + Turborepo |
 
-## Environment variables
+## Contact form
 
-Copy `apps/web/.env.example` to `apps/web/.env.local` and fill in:
+The site has no server, so the form posts to `/api/contact`, which CloudFront sends to a Lambda (`infra/lambda/contact/index.mjs`). The Lambda emails the message to `hello@przybytek.com` with SES. Its settings are in `infra/lib/homepage-stack.ts`; the web app needs no environment variables.
 
-```env
-SES_FROM_ADDRESS=hello@przybytek.com   # verified SES sender address
-SES_REGION=us-east-1
-```
-
-These are only needed for the contact form. The rest of the site works without them locally.
+`/api/contact` only exists on the deployed site, so sending a message from `pnpm dev` fails. Everything else works locally.
 
 ## Deployment
 
 Deployment is **automatic** — push to `main` and GitHub Actions will:
-1. Build and push a Docker image to ECR
-2. Run `cdk deploy` to update the ECS service
+1. Build the static site (`apps/web/out`)
+2. Run `cdk deploy`, which uploads it to S3, updates the contact Lambda and clears the CloudFront cache
 
 For manual deploys or first-time setup see [usage.md](usage.md).
+
+## License
+
+Copyright © 2026 Brian Przybytek. All rights reserved.
+
+This software and its source code are proprietary. No part of it may be copied, modified, distributed or used without the prior written permission of the copyright holder.

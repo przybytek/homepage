@@ -1,94 +1,72 @@
+import * as path from 'node:path'
 import * as cdk from 'aws-cdk-lib'
 import { Construct } from 'constructs'
 import * as acm from 'aws-cdk-lib/aws-certificatemanager'
 import * as cloudfront from 'aws-cdk-lib/aws-cloudfront'
 import * as origins from 'aws-cdk-lib/aws-cloudfront-origins'
-import * as ec2 from 'aws-cdk-lib/aws-ec2'
-import * as ecr from 'aws-cdk-lib/aws-ecr'
-import * as ecs from 'aws-cdk-lib/aws-ecs'
-import * as elbv2 from 'aws-cdk-lib/aws-elasticloadbalancingv2'
 import * as iam from 'aws-cdk-lib/aws-iam'
+import * as lambda from 'aws-cdk-lib/aws-lambda'
+import * as logs from 'aws-cdk-lib/aws-logs'
 import * as route53 from 'aws-cdk-lib/aws-route53'
 import * as targets from 'aws-cdk-lib/aws-route53-targets'
+import * as s3 from 'aws-cdk-lib/aws-s3'
+import * as s3deploy from 'aws-cdk-lib/aws-s3-deployment'
 import * as ses from 'aws-cdk-lib/aws-ses'
 
 interface HomepageStackProps extends cdk.StackProps {
   domainName: string
-  imageTag: string
 }
 
+/**
+ * The site is a static Next.js export (apps/web/out) in a private S3 bucket,
+ * served by CloudFront. The only dynamic part, the contact form, is a Lambda
+ * that CloudFront serves at /api/contact.
+ *
+ * Construct IDs `Cert`, `Cdn`, `AliasRecord`, `WwwAliasRecord` and
+ * `SesIdentity` are kept from the earlier container stack so that those
+ * resources update in place instead of being replaced.
+ */
 export class HomepageStack extends cdk.Stack {
   constructor(scope: Construct, id: string, props: HomepageStackProps) {
     super(scope, id, props)
 
-    const { domainName, imageTag } = props
+    const { domainName } = props
+    const fromAddress = `hello@${domainName}`
 
-    // ── ECR ─────────────────────────────────────────────────────────────────
-    // Created outside the stack (by the deploy workflow) because the image is
-    // pushed before `cdk deploy` runs.
-    const repo = ecr.Repository.fromRepositoryName(this, 'Repo', 'homepage')
-
-    // ── VPC ─────────────────────────────────────────────────────────────────
-    const vpc = new ec2.Vpc(this, 'Vpc', {
-      maxAzs: 2,
-      natGateways: 1,
+    // ── Site bucket (private; only CloudFront can read it) ──────────────────
+    const bucket = new s3.Bucket(this, 'SiteBucket', {
+      blockPublicAccess: s3.BlockPublicAccess.BLOCK_ALL,
+      encryption: s3.BucketEncryption.S3_MANAGED,
+      enforceSSL: true,
+      // Everything in it is rebuilt from git on each deploy.
+      removalPolicy: cdk.RemovalPolicy.DESTROY,
+      autoDeleteObjects: true,
     })
 
-    // ── ECS cluster ─────────────────────────────────────────────────────────
-    const cluster = new ecs.Cluster(this, 'Cluster', { vpc })
-
-    // ── Task definition ─────────────────────────────────────────────────────
-    const taskDef = new ecs.FargateTaskDefinition(this, 'TaskDef', {
-      cpu: 512,
-      memoryLimitMiB: 1024,
+    // ── Contact form Lambda (replaces the Next.js server action) ────────────
+    const contactFn = new lambda.Function(this, 'ContactFn', {
+      runtime: lambda.Runtime.NODEJS_22_X,
+      handler: 'index.handler',
+      code: lambda.Code.fromAsset(path.join(__dirname, '../lambda/contact')),
+      memorySize: 256,
+      timeout: cdk.Duration.seconds(10),
+      environment: {
+        SES_FROM_ADDRESS: fromAddress,
+        SES_REGION: this.region,
+      },
+      logGroup: new logs.LogGroup(this, 'ContactFnLogs', {
+        retention: logs.RetentionDays.ONE_MONTH,
+        removalPolicy: cdk.RemovalPolicy.DESTROY,
+      }),
     })
-
-    // Allow task to send email via SES
-    taskDef.addToTaskRolePolicy(
+    contactFn.addToRolePolicy(
       new iam.PolicyStatement({
         actions: ['ses:SendEmail', 'ses:SendRawEmail'],
         resources: ['*'],
       }),
     )
-
-    taskDef.addContainer('web', {
-      image: ecs.ContainerImage.fromEcrRepository(repo, imageTag),
-      portMappings: [{ containerPort: 3000 }],
-      environment: {
-        NODE_ENV: 'production',
-        SES_FROM_ADDRESS: `hello@${domainName}`,
-        SES_REGION: this.region,
-      },
-      logging: ecs.LogDrivers.awsLogs({ streamPrefix: 'homepage' }),
-    })
-
-    // ── Fargate service ──────────────────────────────────────────────────────
-    const sg = new ec2.SecurityGroup(this, 'ServiceSg', { vpc })
-    const service = new ecs.FargateService(this, 'Service', {
-      cluster,
-      taskDefinition: taskDef,
-      desiredCount: 1,
-      assignPublicIp: false,
-      securityGroups: [sg],
-    })
-
-    // ── ALB ──────────────────────────────────────────────────────────────────
-    const alb = new elbv2.ApplicationLoadBalancer(this, 'Alb', {
-      vpc,
-      internetFacing: true,
-    })
-
-    const listener = alb.addListener('HttpListener', { port: 80, open: true })
-    listener.addTargets('EcsFargate', {
-      port: 3000,
-      protocol: elbv2.ApplicationProtocol.HTTP,
-      targets: [service],
-      healthCheck: { path: '/', interval: cdk.Duration.seconds(30) },
-    })
-    sg.addIngressRule(
-      ec2.Peer.securityGroupId(alb.connections.securityGroups[0].securityGroupId),
-      ec2.Port.tcp(3000),
-    )
+    // IAM auth: only CloudFront (signing with OAC) can call the URL.
+    const contactUrl = contactFn.addFunctionUrl({ authType: lambda.FunctionUrlAuthType.AWS_IAM })
 
     // ── Route 53 hosted zone ─────────────────────────────────────────────────
     const zone = route53.HostedZone.fromLookup(this, 'Zone', { domainName })
@@ -100,18 +78,92 @@ export class HomepageStack extends cdk.Stack {
       validation: acm.CertificateValidation.fromDns(zone),
     })
 
+    // ── Clean URLs ───────────────────────────────────────────────────────────
+    // The export writes /blog as blog.html and / as index.html (/blog/ works too). Map the URL
+    // the visitor asked for to that file, so links stay as they are.
+    const rewrite = new cloudfront.Function(this, 'CleanUrls', {
+      runtime: cloudfront.FunctionRuntime.JS_2_0,
+      code: cloudfront.FunctionCode.fromInline(`
+function handler(event) {
+  var request = event.request
+  var uri = request.uri
+  if (uri === '/') {
+    request.uri = '/index.html'
+  } else if (uri.endsWith('/')) {
+    request.uri = uri.slice(0, -1) + '.html'
+  } else if (uri.lastIndexOf('.') < uri.lastIndexOf('/')) {
+    request.uri = uri + '.html'
+  }
+  return request
+}`),
+    })
+
     // ── CloudFront distribution ──────────────────────────────────────────────
     const distribution = new cloudfront.Distribution(this, 'Cdn', {
+      defaultRootObject: 'index.html',
       defaultBehavior: {
-        origin: new origins.LoadBalancerV2Origin(alb, { protocolPolicy: cloudfront.OriginProtocolPolicy.HTTP_ONLY }),
+        origin: origins.S3BucketOrigin.withOriginAccessControl(bucket),
         viewerProtocolPolicy: cloudfront.ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
-        allowedMethods: cloudfront.AllowedMethods.ALLOW_ALL,
-        cachePolicy: cloudfront.CachePolicy.CACHING_DISABLED,
-        originRequestPolicy: cloudfront.OriginRequestPolicy.ALL_VIEWER,
+        cachePolicy: cloudfront.CachePolicy.CACHING_OPTIMIZED,
+        functionAssociations: [
+          { function: rewrite, eventType: cloudfront.FunctionEventType.VIEWER_REQUEST },
+        ],
       },
+      additionalBehaviors: {
+        '/api/contact': {
+          origin: origins.FunctionUrlOrigin.withOriginAccessControl(contactUrl),
+          viewerProtocolPolicy: cloudfront.ViewerProtocolPolicy.HTTPS_ONLY,
+          allowedMethods: cloudfront.AllowedMethods.ALLOW_ALL,
+          cachePolicy: cloudfront.CachePolicy.CACHING_DISABLED,
+          // A function URL rejects requests that carry the site's Host header.
+          originRequestPolicy: cloudfront.OriginRequestPolicy.ALL_VIEWER_EXCEPT_HOST_HEADER,
+        },
+      },
+      // The bucket answers 403 for a missing file (CloudFront may not list it).
+      errorResponses: [
+        { httpStatus: 403, responseHttpStatus: 404, responsePagePath: '/404.html', ttl: cdk.Duration.minutes(5) },
+        { httpStatus: 404, responseHttpStatus: 404, responsePagePath: '/404.html', ttl: cdk.Duration.minutes(5) },
+      ],
       domainNames: [domainName, `www.${domainName}`],
       certificate: cert,
     })
+
+    // CloudFront needs lambda:InvokeFunction as well as the
+    // lambda:InvokeFunctionUrl permission the origin above adds; AWS
+    // requires both for function URLs created since October 2025.
+    contactFn.addPermission('AllowCloudFrontInvoke', {
+      principal: new iam.ServicePrincipal('cloudfront.amazonaws.com'),
+      action: 'lambda:InvokeFunction',
+      sourceArn: distribution.distributionArn,
+    })
+
+    // ── Site content ─────────────────────────────────────────────────────────
+    // Build first: `pnpm --filter web build` writes apps/web/out.
+    const out = path.join(__dirname, '../../apps/web/out')
+
+    // Hashed build files never change, so browsers may keep them for a year.
+    // Old ones are kept (prune: false) for pages still open in a browser.
+    const assets = new s3deploy.BucketDeployment(this, 'DeployAssets', {
+      destinationBucket: bucket,
+      sources: [s3deploy.Source.asset(path.join(out, '_next/static'))],
+      destinationKeyPrefix: '_next/static/',
+      prune: false,
+      cacheControl: [s3deploy.CacheControl.fromString('public, max-age=31536000, immutable')],
+      memoryLimit: 512,
+    })
+
+    // Pages and other files: browsers check for a new copy each visit.
+    const pages = new s3deploy.BucketDeployment(this, 'DeployPages', {
+      destinationBucket: bucket,
+      sources: [s3deploy.Source.asset(out, { exclude: ['_next/static/**'] })],
+      exclude: ['_next/static/*'],
+      cacheControl: [s3deploy.CacheControl.fromString('public, max-age=0, must-revalidate')],
+      distribution,
+      distributionPaths: ['/*'],
+      memoryLimit: 512,
+    })
+    // Upload the assets before the pages that use them, then clear the CDN.
+    pages.node.addDependency(assets)
 
     // ── DNS records ──────────────────────────────────────────────────────────
     new route53.ARecord(this, 'AliasRecord', {
@@ -132,6 +184,6 @@ export class HomepageStack extends cdk.Stack {
 
     // ── Outputs ──────────────────────────────────────────────────────────────
     new cdk.CfnOutput(this, 'DistributionDomain', { value: distribution.distributionDomainName })
-    new cdk.CfnOutput(this, 'EcrRepoUri', { value: repo.repositoryUri })
+    new cdk.CfnOutput(this, 'SiteBucketName', { value: bucket.bucketName })
   }
 }
