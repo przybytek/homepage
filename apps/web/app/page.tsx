@@ -1,7 +1,5 @@
 import Hero from '@/components/Hero'
 import About from '@/components/About'
-import AwsCosts from '@/components/AwsCosts'
-import Visits from '@/components/Visits'
 import ProjectCard from '@/components/ProjectCard'
 import Link from 'next/link'
 import { projects } from '@/data/projects'
@@ -30,9 +28,6 @@ export default function HomePage() {
           </div>
         </div>
       </section>
-
-      <Visits />
-      <AwsCosts />
     </>
   )
 }

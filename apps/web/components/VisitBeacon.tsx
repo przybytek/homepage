@@ -4,7 +4,7 @@ import { useEffect } from 'react'
 
 // Counts one visit per browser tab session: moving between pages doesn't
 // count again. Sends no cookie or identifier; the server keeps only counts.
-const HIT_URL = '/api/hit'
+const HIT_URL = '/api/hit?site=home'
 const SESSION_FLAG = 'visit-counted'
 const PRODUCTION_HOSTS = ['przybytek.com', 'www.przybytek.com']
 

@@ -28,7 +28,8 @@ interface HomepageStackProps extends cdk.StackProps {
  * served by CloudFront. The only dynamic part, the contact form, is a Lambda
  * that CloudFront serves at /api/contact. A second Lambda writes the
  * account's AWS costs to data/aws-costs.json once a day for the homepage,
- * and a third counts visits (/api/hit) and reports them (/api/visits).
+ * and a third counts visits to this site and the ones it links to
+ * (/api/hit) and reports them (/api/visits).
  *
  * Construct IDs `Cert`, `Cdn`, `AliasRecord`, `WwwAliasRecord` and
  * `SesIdentity` are kept from the earlier container stack so that those
@@ -100,11 +101,11 @@ export class HomepageStack extends cdk.Stack {
     const visitsUrl = visitsFn.addFunctionUrl({ authType: lambda.FunctionUrlAuthType.AWS_IAM })
     const visitsOrigin = origins.FunctionUrlOrigin.withOriginAccessControl(visitsUrl)
 
-    // Pass on only the visitor's country. Not the Host header: a function
-    // URL rejects the site's own.
+    // Pass on only the visitor's country and which site the visit is for.
+    // Not the Host header: a function URL rejects the site's own.
     const hitRequestPolicy = new cloudfront.OriginRequestPolicy(this, 'HitRequestPolicy', {
       headerBehavior: cloudfront.OriginRequestHeaderBehavior.allowList('CloudFront-Viewer-Country'),
-      queryStringBehavior: cloudfront.OriginRequestQueryStringBehavior.none(),
+      queryStringBehavior: cloudfront.OriginRequestQueryStringBehavior.allowList('site'),
       cookieBehavior: cloudfront.OriginRequestCookieBehavior.none(),
     })
 

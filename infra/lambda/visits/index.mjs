@@ -1,8 +1,11 @@
-// Visit counter. CloudFront sends two routes here (a Lambda function URL):
+// Visit counter for przybytek.com and the sites it links to. CloudFront sends
+// two routes here (a Lambda function URL):
 //
-//   GET /api/hit      the browser sends one per visit; adds 1 to the all-time,
-//                     today's and the visitor's country's counters
-//   GET /api/visits   the totals the homepage shows (CloudFront caches it)
+//   GET /api/hit?site=<id>  a browser sends one per visit, from any of the
+//                           sites; adds 1 to that site's all-time, today's
+//                           and the visitor's country's counters
+//   GET /api/visits         every site's totals, for the stats page
+//                           (CloudFront caches it)
 //
 // Only counts are kept: no IP address, cookie or other identifier. The country
 // comes from CloudFront's CloudFront-Viewer-Country header.
@@ -14,6 +17,9 @@ import { DynamoDBClient, ScanCommand, UpdateItemCommand } from '@aws-sdk/client-
 const TABLE = process.env.TABLE_NAME
 const db = new DynamoDBClient({})
 const DAYS_SHOWN = 30
+
+// The sites that may count visits here. Same ids as apps/web/data/sites.ts.
+const SITES = ['home', 'pantheon', 'murder-board', 'keybind-studio']
 
 const reply = (statusCode, body, cacheControl = 'no-store') => ({
   statusCode,
@@ -34,19 +40,32 @@ const increment = (pk) =>
   )
 
 async function hit(event) {
+  const site = event.queryStringParameters?.site ?? 'home'
+  // Other sites call this from their own pages without CORS, so they never
+  // read the reply; an unknown site is simply not counted.
+  if (!SITES.includes(site)) return reply(204, {})
   const raw = event.headers?.['cloudfront-viewer-country'] ?? ''
   // Two letters, or XX when CloudFront can't tell (it sends nothing then).
   const country = /^[A-Z]{2}$/.test(raw) ? raw : 'XX'
   await Promise.all([
-    increment('total'),
-    increment(`day#${isoDate(new Date())}`),
-    increment(`country#${country}`),
+    increment(`${site}#total`),
+    increment(`${site}#day#${isoDate(new Date())}`),
+    increment(`${site}#country#${country}`),
   ])
   return reply(204, {})
 }
 
+// Item keys are <site>#total, <site>#day#<date> and <site>#country#<code>.
+// The first counts, from before there were several sites, have no site part:
+// those are the homepage's.
+function parseKey(pk) {
+  const [first, ...rest] = pk.split('#')
+  return SITES.includes(first) ? { site: first, rest } : { site: 'home', rest: [first, ...rest] }
+}
+
 async function stats() {
-  // The table holds one item per day and per country, so a scan stays small.
+  // The table holds one item per site per day and per country, so a scan
+  // stays small.
   const items = []
   let start
   do {
@@ -64,30 +83,37 @@ async function stats() {
       ),
     )
   }
-  const byDay = new Map()
-  const countries = []
-  let total = 0
-  for (const item of items) {
-    const pk = item.pk.S
-    const n = Number(item.n?.N ?? 0)
-    if (pk === 'total') total = n
-    else if (pk.startsWith('day#')) byDay.set(pk.slice(4), n)
-    else if (pk.startsWith('country#')) countries.push({ code: pk.slice(8), visits: n })
-  }
-  countries.sort((a, b) => b.visits - a.visits)
-  const daily = days.map((date) => ({ date, visits: byDay.get(date) ?? 0 }))
 
-  return reply(
-    200,
-    {
-      updatedAt: today.toISOString(),
-      total,
+  const bySite = new Map(
+    SITES.map((id) => [id, { total: 0, byDay: new Map(), byCountry: new Map() }]),
+  )
+  for (const item of items) {
+    const n = Number(item.n?.N ?? 0)
+    const { site, rest } = parseKey(item.pk.S)
+    const s = bySite.get(site)
+    const [kind, key] = rest
+    // Adds, so the old keys and the new ones for the homepage both count.
+    if (kind === 'total') s.total += n
+    else if (kind === 'day') s.byDay.set(key, (s.byDay.get(key) ?? 0) + n)
+    else if (kind === 'country') s.byCountry.set(key, (s.byCountry.get(key) ?? 0) + n)
+  }
+
+  const sites = SITES.map((id) => {
+    const s = bySite.get(id)
+    const daily = days.map((date) => ({ date, visits: s.byDay.get(date) ?? 0 }))
+    const countries = [...s.byCountry]
+      .map(([code, visits]) => ({ code, visits }))
+      .sort((a, b) => b.visits - a.visits)
+    return {
+      id,
+      total: s.total,
       last30Days: daily.reduce((sum, d) => sum + d.visits, 0),
       daily,
       countries,
-    },
-    'public, max-age=300',
-  )
+    }
+  })
+
+  return reply(200, { updatedAt: today.toISOString(), sites }, 'public, max-age=300')
 }
 
 export async function handler(event) {
