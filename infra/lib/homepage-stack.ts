@@ -100,13 +100,10 @@ export class HomepageStack extends cdk.Stack {
     const visitsUrl = visitsFn.addFunctionUrl({ authType: lambda.FunctionUrlAuthType.AWS_IAM })
     const visitsOrigin = origins.FunctionUrlOrigin.withOriginAccessControl(visitsUrl)
 
-    // Pass on only the visitor's country and the body hash the signed POST
-    // needs. Not the Host header: a function URL rejects the site's own.
+    // Pass on only the visitor's country. Not the Host header: a function
+    // URL rejects the site's own.
     const hitRequestPolicy = new cloudfront.OriginRequestPolicy(this, 'HitRequestPolicy', {
-      headerBehavior: cloudfront.OriginRequestHeaderBehavior.allowList(
-        'CloudFront-Viewer-Country',
-        'x-amz-content-sha256',
-      ),
+      headerBehavior: cloudfront.OriginRequestHeaderBehavior.allowList('CloudFront-Viewer-Country'),
       queryStringBehavior: cloudfront.OriginRequestQueryStringBehavior.none(),
       cookieBehavior: cloudfront.OriginRequestCookieBehavior.none(),
     })
@@ -161,10 +158,11 @@ function handler(event) {
           // A function URL rejects requests that carry the site's Host header.
           originRequestPolicy: cloudfront.OriginRequestPolicy.ALL_VIEWER_EXCEPT_HOST_HEADER,
         },
+        // A GET, not a POST: a signed POST needs the body's hash passed on,
+        // and CloudFront won't let a custom policy pass x-amz-content-sha256.
         '/api/hit': {
           origin: visitsOrigin,
           viewerProtocolPolicy: cloudfront.ViewerProtocolPolicy.HTTPS_ONLY,
-          allowedMethods: cloudfront.AllowedMethods.ALLOW_ALL,
           cachePolicy: cloudfront.CachePolicy.CACHING_DISABLED,
           originRequestPolicy: hitRequestPolicy,
         },

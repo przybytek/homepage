@@ -1,8 +1,8 @@
 // Visit counter. CloudFront sends two routes here (a Lambda function URL):
 //
-//   POST /api/hit     the browser sends one per visit; adds 1 to the all-time,
+//   GET /api/hit      the browser sends one per visit; adds 1 to the all-time,
 //                     today's and the visitor's country's counters
-//   GET  /api/visits  the totals the homepage shows (CloudFront caches it)
+//   GET /api/visits   the totals the homepage shows (CloudFront caches it)
 //
 // Only counts are kept: no IP address, cookie or other identifier. The country
 // comes from CloudFront's CloudFront-Viewer-Country header.
@@ -94,7 +94,8 @@ export async function handler(event) {
   const method = event.requestContext?.http?.method
   const path = event.rawPath ?? ''
   try {
-    if (method === 'POST' && path === '/api/hit') return await hit(event)
+    // A GET, so CloudFront needs no body hash to sign it; never cached.
+    if (method === 'GET' && path === '/api/hit') return await hit(event)
     if (method === 'GET' && path === '/api/visits') return await stats()
     return reply(404, { error: 'Not found.' })
   } catch (err) {
