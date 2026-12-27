@@ -3,6 +3,9 @@ import * as cdk from 'aws-cdk-lib'
 import { Construct } from 'constructs'
 import * as acm from 'aws-cdk-lib/aws-certificatemanager'
 import * as cloudfront from 'aws-cdk-lib/aws-cloudfront'
+import * as dynamodb from 'aws-cdk-lib/aws-dynamodb'
+import * as events from 'aws-cdk-lib/aws-events'
+import * as eventTargets from 'aws-cdk-lib/aws-events-targets'
 import * as origins from 'aws-cdk-lib/aws-cloudfront-origins'
 import * as iam from 'aws-cdk-lib/aws-iam'
 import * as lambda from 'aws-cdk-lib/aws-lambda'
@@ -12,6 +15,9 @@ import * as targets from 'aws-cdk-lib/aws-route53-targets'
 import * as s3 from 'aws-cdk-lib/aws-s3'
 import * as s3deploy from 'aws-cdk-lib/aws-s3-deployment'
 import * as ses from 'aws-cdk-lib/aws-ses'
+import * as triggers from 'aws-cdk-lib/triggers'
+
+const COSTS_KEY = 'data/aws-costs.json'
 
 interface HomepageStackProps extends cdk.StackProps {
   domainName: string
@@ -20,7 +26,9 @@ interface HomepageStackProps extends cdk.StackProps {
 /**
  * The site is a static Next.js export (apps/web/out) in a private S3 bucket,
  * served by CloudFront. The only dynamic part, the contact form, is a Lambda
- * that CloudFront serves at /api/contact.
+ * that CloudFront serves at /api/contact. A second Lambda writes the
+ * account's AWS costs to data/aws-costs.json once a day for the homepage,
+ * and a third counts visits (/api/hit) and reports them (/api/visits).
  *
  * Construct IDs `Cert`, `Cdn`, `AliasRecord`, `WwwAliasRecord` and
  * `SesIdentity` are kept from the earlier container stack so that those
@@ -67,6 +75,41 @@ export class HomepageStack extends cdk.Stack {
     )
     // IAM auth: only CloudFront (signing with OAC) can call the URL.
     const contactUrl = contactFn.addFunctionUrl({ authType: lambda.FunctionUrlAuthType.AWS_IAM })
+
+    // ── Visit counter (/api/hit, /api/visits) ───────────────────────────────
+    // Counters only: one item for the total, one per day, one per country.
+    const visitsTable = new dynamodb.TableV2(this, 'VisitsTable', {
+      partitionKey: { name: 'pk', type: dynamodb.AttributeType.STRING },
+      billing: dynamodb.Billing.onDemand(),
+      // Visit history can't be rebuilt from git, so keep it if the stack goes.
+      removalPolicy: cdk.RemovalPolicy.RETAIN,
+    })
+    const visitsFn = new lambda.Function(this, 'VisitsFn', {
+      runtime: lambda.Runtime.NODEJS_22_X,
+      handler: 'index.handler',
+      code: lambda.Code.fromAsset(path.join(__dirname, '../lambda/visits')),
+      memorySize: 256,
+      timeout: cdk.Duration.seconds(10),
+      environment: { TABLE_NAME: visitsTable.tableName },
+      logGroup: new logs.LogGroup(this, 'VisitsFnLogs', {
+        retention: logs.RetentionDays.ONE_MONTH,
+        removalPolicy: cdk.RemovalPolicy.DESTROY,
+      }),
+    })
+    visitsTable.grantReadWriteData(visitsFn)
+    const visitsUrl = visitsFn.addFunctionUrl({ authType: lambda.FunctionUrlAuthType.AWS_IAM })
+    const visitsOrigin = origins.FunctionUrlOrigin.withOriginAccessControl(visitsUrl)
+
+    // Pass on only the visitor's country and the body hash the signed POST
+    // needs. Not the Host header: a function URL rejects the site's own.
+    const hitRequestPolicy = new cloudfront.OriginRequestPolicy(this, 'HitRequestPolicy', {
+      headerBehavior: cloudfront.OriginRequestHeaderBehavior.allowList(
+        'CloudFront-Viewer-Country',
+        'x-amz-content-sha256',
+      ),
+      queryStringBehavior: cloudfront.OriginRequestQueryStringBehavior.none(),
+      cookieBehavior: cloudfront.OriginRequestCookieBehavior.none(),
+    })
 
     // ── Route 53 hosted zone ─────────────────────────────────────────────────
     const zone = route53.HostedZone.fromLookup(this, 'Zone', { domainName })
@@ -118,11 +161,35 @@ function handler(event) {
           // A function URL rejects requests that carry the site's Host header.
           originRequestPolicy: cloudfront.OriginRequestPolicy.ALL_VIEWER_EXCEPT_HOST_HEADER,
         },
+        '/api/hit': {
+          origin: visitsOrigin,
+          viewerProtocolPolicy: cloudfront.ViewerProtocolPolicy.HTTPS_ONLY,
+          allowedMethods: cloudfront.AllowedMethods.ALLOW_ALL,
+          cachePolicy: cloudfront.CachePolicy.CACHING_DISABLED,
+          originRequestPolicy: hitRequestPolicy,
+        },
+        // Cached for the 5 minutes the Lambda's Cache-Control allows, so page
+        // views don't each read the table.
+        '/api/visits': {
+          origin: visitsOrigin,
+          viewerProtocolPolicy: cloudfront.ViewerProtocolPolicy.HTTPS_ONLY,
+          cachePolicy: cloudfront.CachePolicy.CACHING_OPTIMIZED,
+        },
       },
       // The bucket answers 403 for a missing file (CloudFront may not list it).
       errorResponses: [
-        { httpStatus: 403, responseHttpStatus: 404, responsePagePath: '/404.html', ttl: cdk.Duration.minutes(5) },
-        { httpStatus: 404, responseHttpStatus: 404, responsePagePath: '/404.html', ttl: cdk.Duration.minutes(5) },
+        {
+          httpStatus: 403,
+          responseHttpStatus: 404,
+          responsePagePath: '/404.html',
+          ttl: cdk.Duration.minutes(5),
+        },
+        {
+          httpStatus: 404,
+          responseHttpStatus: 404,
+          responsePagePath: '/404.html',
+          ttl: cdk.Duration.minutes(5),
+        },
       ],
       domainNames: [domainName, `www.${domainName}`],
       certificate: cert,
@@ -132,6 +199,12 @@ function handler(event) {
     // lambda:InvokeFunctionUrl permission the origin above adds; AWS
     // requires both for function URLs created since October 2025.
     contactFn.addPermission('AllowCloudFrontInvoke', {
+      principal: new iam.ServicePrincipal('cloudfront.amazonaws.com'),
+      action: 'lambda:InvokeFunction',
+      sourceArn: distribution.distributionArn,
+    })
+
+    visitsFn.addPermission('AllowCloudFrontInvoke', {
       principal: new iam.ServicePrincipal('cloudfront.amazonaws.com'),
       action: 'lambda:InvokeFunction',
       sourceArn: distribution.distributionArn,
@@ -156,7 +229,9 @@ function handler(event) {
     const pages = new s3deploy.BucketDeployment(this, 'DeployPages', {
       destinationBucket: bucket,
       sources: [s3deploy.Source.asset(out, { exclude: ['_next/static/**'] })],
-      exclude: ['_next/static/*'],
+      // Excluded files are also kept when the deploy prunes the bucket, so
+      // the cost snapshot the costs Lambda writes survives each deploy.
+      exclude: ['_next/static/*', COSTS_KEY],
       cacheControl: [s3deploy.CacheControl.fromString('public, max-age=0, must-revalidate')],
       distribution,
       distributionPaths: ['/*'],
@@ -164,6 +239,43 @@ function handler(event) {
     })
     // Upload the assets before the pages that use them, then clear the CDN.
     pages.node.addDependency(assets)
+
+    // ── AWS cost snapshot (homepage "What this costs" section) ──────────────
+    const costsFn = new lambda.Function(this, 'CostsFn', {
+      runtime: lambda.Runtime.NODEJS_22_X,
+      handler: 'index.handler',
+      code: lambda.Code.fromAsset(path.join(__dirname, '../lambda/costs')),
+      memorySize: 256,
+      timeout: cdk.Duration.seconds(30),
+      environment: { SITE_BUCKET: bucket.bucketName },
+      logGroup: new logs.LogGroup(this, 'CostsFnLogs', {
+        retention: logs.RetentionDays.ONE_MONTH,
+        removalPolicy: cdk.RemovalPolicy.DESTROY,
+      }),
+    })
+    costsFn.addToRolePolicy(
+      new iam.PolicyStatement({
+        // Cost Explorer has no resource-level permissions.
+        actions: ['ce:GetCostAndUsage'],
+        resources: ['*'],
+      }),
+    )
+    bucket.grantPut(costsFn, COSTS_KEY)
+
+    // Cost Explorer updates a few times a day; once a day is enough and
+    // keeps the API bill at about $0.30 a month.
+    new events.Rule(this, 'CostsDaily', {
+      schedule: events.Schedule.cron({ minute: '0', hour: '12' }),
+      targets: [new eventTargets.LambdaFunction(costsFn)],
+    })
+
+    // Write a snapshot on deploy too, after the pages, so the file exists
+    // without waiting for the first scheduled run.
+    new triggers.Trigger(this, 'CostsOnDeploy', {
+      handler: costsFn,
+      executeAfter: [pages],
+      executeOnHandlerChange: true,
+    })
 
     // ── DNS records ──────────────────────────────────────────────────────────
     new route53.ARecord(this, 'AliasRecord', {
