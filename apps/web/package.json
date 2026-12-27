@@ -9,7 +9,6 @@
     "lint": "next lint"
   },
   "dependencies": {
-    "@aws-sdk/client-sesv2": "^3.750.0",
     "gray-matter": "^4.0.3",
     "next": "^15.2.3",
     "next-mdx-remote": "^5.0.0",
