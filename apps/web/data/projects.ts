@@ -12,9 +12,9 @@ export const projects: Project[] = [
   {
     title: 'przybytek.com',
     description:
-      'This site — a personal homepage built with Next.js 15, Tailwind CSS v4, and deployed to AWS via CDK. ECS Fargate + CloudFront + Route 53.',
-    stack: ['Next.js', 'Tailwind CSS', 'TypeScript', 'AWS CDK', 'ECS Fargate', 'CloudFront'],
-    repo: 'https://github.com/przybo/homepage',
+      'This site — a personal homepage built with Next.js 15 and Tailwind CSS v4, exported as a static site and served from S3 and CloudFront, with Lambda for the contact form and stats. Deployed with AWS CDK.',
+    stack: ['Next.js', 'Tailwind CSS', 'TypeScript', 'AWS CDK', 'S3', 'CloudFront', 'Lambda'],
+    repo: 'https://github.com/przybytek/homepage',
     live: 'https://przybytek.com',
     featured: true,
   },
@@ -31,6 +31,7 @@ export const projects: Project[] = [
       'Builds World of Warcraft keybinds, action-bar layouts and screen layouts for every class and spec, from ESDF movement rules. A desktop app, a web version and an in-game addon.',
     stack: ['TypeScript', 'React', 'Tauri', 'Rust', 'Lua', 'AWS CDK'],
     live: 'https://wow-keybind-studio.przybytek.com',
+    featured: true,
   },
   {
     title: 'Murder Board',
@@ -39,13 +40,6 @@ export const projects: Project[] = [
     stack: ['TypeScript', 'React', 'AWS CDK', 'Lambda', 'DynamoDB'],
     repo: 'https://github.com/przybytek/murder-board',
     live: 'https://murder-board.przybytek.com',
-  },
-  {
-    title: 'Example Project',
-    description:
-      'A placeholder for your next project. Describe what problem it solves and what makes it interesting.',
-    stack: ['TypeScript', 'Node.js', 'PostgreSQL'],
-    repo: 'https://github.com/przybo',
     featured: true,
   },
 ]
